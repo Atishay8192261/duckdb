@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/main/extension_entries.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_copy_function_info.hpp"
@@ -129,14 +130,8 @@ void BuiltinFunctions::AddExtensionFunction(ScalarFunctionSet set) {
 	catalog.CreateFunction(transaction, info);
 }
 
-void BuiltinFunctions::RegisterExtensionOverloads() {
-#ifdef GENERATE_EXTENSION_ENTRIES
-	// do not insert auto loading placeholders when generating extension entries
-	return;
-#endif
-	if (!DBConfig::GetConfig(catalog.GetDatabase()).options.register_extension_overloads) {
-		return;
-	}
+static vector<ScalarFunctionSet> BuildExtensionOverloadSets() {
+	vector<ScalarFunctionSet> sets;
 	ScalarFunctionSet current_set;
 	for (auto &entry : EXTENSION_FUNCTION_OVERLOADS) {
 		if (entry.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
@@ -171,15 +166,31 @@ void BuiltinFunctions::RegisterExtensionOverloads() {
 		function.SetExtraFunctionInfo<ExtensionFunctionInfo>(entry.extension);
 		if (current_set.name != entry.name) {
 			if (!current_set.name.empty()) {
-				// create set of functions
-				AddExtensionFunction(current_set);
+				sets.push_back(std::move(current_set));
 			}
 			current_set = ScalarFunctionSet(entry.name);
 		}
 		// add this function to the set of function overloads
 		current_set.AddFunction(std::move(function));
 	}
-	AddExtensionFunction(std::move(current_set));
+	sets.push_back(std::move(current_set));
+	return sets;
+}
+
+void BuiltinFunctions::RegisterExtensionOverloads() {
+#ifdef GENERATE_EXTENSION_ENTRIES
+	// do not insert auto loading placeholders when generating extension entries
+	return;
+#endif
+	if (!DBConfig::GetConfig(catalog.GetDatabase()).options.register_extension_overloads) {
+		return;
+	}
+
+	// The generated signatures contain no database state. Each catalog gets its own set of immutable overloads.
+	static const NoDestructor<vector<ScalarFunctionSet>> sets(BuildExtensionOverloadSets());
+	for (const auto &set : *sets) {
+		AddExtensionFunction(set);
+	}
 }
 
 } // namespace duckdb
